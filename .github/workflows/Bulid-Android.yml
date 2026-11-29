@@ -1,0 +1,95 @@
+name: Build Android APK
+
+# یہ فائل repo میں اس راستے پر رکھیں:  .github/workflows/build-android.yml
+# repo کے روٹ میں SilenceCutter_Android.zip اپلوڈ کریں — ورک فلو خود ZIP کھولے گا اور APK بنائے گا۔
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_name:
+        description: 'ZIP کا نام (خالی چھوڑیں تو روٹ میں پہلی ZIP استعمال ہو گی)'
+        required: false
+        default: ''
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip project and locate Gradle root
+        env:
+          ZIP_NAME: ${{ github.event.inputs.zip_name }}
+        run: |
+          set -e
+          rm -rf _work
+          mkdir -p _work
+
+          if [ -n "$ZIP_NAME" ] && [ -f "$ZIP_NAME" ]; then
+            ZIP_FILE="$ZIP_NAME"
+          else
+            ZIP_FILE=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
+          fi
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "ZIP mili: $ZIP_FILE"
+            unzip -q -o "$ZIP_FILE" -d _work
+          else
+            echo "Koi ZIP nahi mili - repo ko hi project maan rahe hain"
+            rsync -a --exclude '_work' --exclude '.git' ./ _work/
+          fi
+
+          SETTINGS=$(find _work -maxdepth 4 \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle nahi mila. ZIP ke andar Android project hona chahiye."
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "Project folder: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --stacktrace --no-daemon
+          else
+            gradle assembleDebug --stacktrace --no-daemon
+          fi
+
+      - name: Upload APK (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SilenceCutter-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Publish APK in Releases (direct download link)
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-build-${{ github.run_number }}
+          name: APK build ${{ github.run_number }}
+          files: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
