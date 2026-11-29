@@ -1,10 +1,12 @@
 name: Build Silence Cutter Pro APK
 
-# یہ فائل repo میں اس راستے پر رکھیں:
-#   .github/workflows/build-android-pro.yml
-#
-# repo کے ROOT میں SilenceCutterPro_Android.zip اپلوڈ کریں۔
-# ورک فلو خود ZIP کھولے گا، dependencies ڈاؤنلوڈ کرے گا، اور APK بنائے گا۔
+# ============================================================
+# استعمال:
+#   1) repo کے ROOT میں SilenceCutterPro_Android.zip اپلوڈ کریں
+#   2) یہ فائل .github/workflows/build-android-pro.yml پر رکھیں
+#   3) Actions → Build Silence Cutter Pro APK → Run workflow
+#   4) Releases سے APK ڈاؤنلوڈ کریں
+# ============================================================
 
 on:
   workflow_dispatch:
@@ -25,23 +27,28 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
+
+      # ── 1) Checkout ──────────────────────────────────────────
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip project
+      # ── 2) ZIP کھولیں اور project folder تلاش کریں ──────────
+      - name: Unzip project and locate Gradle root
         env:
           ZIP_NAME: ${{ github.event.inputs.zip_name }}
         run: |
           set -e
           rm -rf _work && mkdir -p _work
+
           if [ -n "$ZIP_NAME" ] && [ -f "$ZIP_NAME" ]; then
             ZIP_FILE="$ZIP_NAME"
           else
             ZIP_FILE=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
           fi
+
           if [ -n "$ZIP_FILE" ]; then
             echo "ZIP مل گئی: $ZIP_FILE"
             unzip -q -o "$ZIP_FILE" -d _work
@@ -49,15 +56,21 @@ jobs:
             echo "ZIP نہیں ملی — repo کو ہی project مان رہے ہیں"
             rsync -a --exclude '_work' --exclude '.git' ./ _work/
           fi
-          SETTINGS=$(find _work -maxdepth 5 \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) | head -n 1)
+
+          SETTINGS=$(find _work -maxdepth 5 \
+            \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
+            | head -n 1)
+
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle نہیں ملا"
+            echo "::error::settings.gradle نہیں ملا — ZIP کے اندر Android project ہونا چاہیے"
             exit 1
           fi
+
           PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "Project: $PROJECT_DIR"
+          echo "Project folder: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
+      # ── 3) JDK 17 ────────────────────────────────────────────
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -65,48 +78,72 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Grant execute permission to gradlew
+      # ── 4) Gradle Wrapper — نہ ہو تو خود بنائیں ────────────
+      - name: Ensure Gradle Wrapper exists
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          if [ -f gradlew ]; then
-            chmod +x gradlew
+          if [ ! -f gradlew ]; then
+            echo "gradlew نہیں ملا — wrapper بنا رہے ہیں"
+            gradle wrapper --gradle-version 8.7 --distribution-type bin
           fi
+          chmod +x gradlew
 
-      - name: Build debug APK (FFmpeg-kit downloads automatically)
+      # ── 5) APK Build ─────────────────────────────────────────
+      - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          if [ -f ./gradlew ]; then
-            ./gradlew assembleDebug --stacktrace --no-daemon
-          else
-            gradle assembleDebug --stacktrace --no-daemon
-          fi
         env:
-          GRADLE_OPTS: "-Xmx2g"
+          GRADLE_OPTS: "-Xmx2g -Dfile.encoding=UTF-8"
+        run: |
+          ./gradlew assembleDebug \
+            --stacktrace \
+            --no-daemon \
+            --warning-mode all
 
-      - name: Find APK
+      # ── 6) APK کا راستہ محفوظ کریں ──────────────────────────
+      - name: Locate APK file
         id: find_apk
         run: |
-          APK=$(find ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug -name '*.apk' | head -n 1)
+          APK=$(find "${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug" \
+                -name '*.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "::error::APK نہیں بنی — اوپر build log دیکھیں"
+            exit 1
+          fi
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
-          echo "APK ملا: $APK"
+          echo "APK ملی: $APK"
+          ls -lh "$APK"
 
+      # ── 7) Actions Artifacts میں اپلوڈ کریں ─────────────────
       - name: Upload APK as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SilenceCutterPro-debug
+          name: SilenceCutterPro-debug-build${{ github.run_number }}
           path: ${{ steps.find_apk.outputs.apk }}
           if-no-files-found: error
+          retention-days: 30
 
-      - name: Publish APK as Release (direct download)
+      # ── 8) Release بنائیں (direct download link) ─────────────
+      - name: Publish APK as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
+          tag_name: apk-v${{ github.run_number }}
           name: "Silence Cutter Pro — Build ${{ github.run_number }}"
           body: |
-            ## Silence Cutter Pro APK
-            - FFmpeg-kit 6.0 انجن
-            - silenceremove filter سے آڈیو پروسیسنگ
-            - Debug build — براہ کرم Unknown sources سے انسٹال کریں
+            ## 📱 Silence Cutter Pro — Debug APK
+
+            ### انسٹال کیسے کریں
+            1. APK ڈاؤنلوڈ کریں
+            2. فون میں **Unknown sources** آن کریں (Settings → Security)
+            3. APK فائل کھولیں اور انسٹال کریں
+
+            ### اس build میں
+            - ✅ FFmpeg-kit `6.0-2.LTS` — اصل پروفیشنل انجن
+            - ✅ `silenceremove` filter — خاموشی کا درست پتہ لگاتا ہے
+            - ✅ Dark UI — تین sliders سے مکمل control
+            - ✅ نتیجہ Music/SilenceCutterPro میں محفوظ ہوتا ہے
+
+            ---
+            Build: `${{ github.run_number }}` | Commit: `${{ github.sha }}`
           files: ${{ steps.find_apk.outputs.apk }}
-          fail_on_unmatched_files: false
-        continue-on-error: true
+          fail_on_unmatched_files: true
+        continue-on-error: false
