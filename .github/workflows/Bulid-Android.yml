@@ -62,7 +62,7 @@ jobs:
             | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "::error::settings.gradle نہیں ملا — ZIP کے اندر Android project ہونا چاہیے"
+            echo "::error::settings.gradle نہیں ملا"
             exit 1
           fi
 
@@ -70,7 +70,34 @@ jobs:
           echo "Project folder: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      # ── 3) JDK 17 ────────────────────────────────────────────
+      # ── 3) FFmpeg-kit AAR — GitHub Releases سے download ─────
+      #   arthenica نے Maven Central سے library ہٹا لی ہے
+      #   اس لیے official GitHub Release سے AAR خود لیتے ہیں
+      - name: Download FFmpeg-kit AAR from GitHub Releases
+        run: |
+          set -e
+          LIBS_DIR="${{ env.PROJECT_DIR }}/app/libs"
+          mkdir -p "$LIBS_DIR"
+
+          AAR_URL="https://github.com/arthenica/ffmpeg-kit/releases/download/v6.0/ffmpeg-kit-audio-6.0.LTS.aar"
+          AAR_FILE="$LIBS_DIR/ffmpeg-kit-audio-6.0.LTS.aar"
+
+          echo "FFmpeg-kit AAR download ہو رہی ہے…"
+          curl -L --retry 3 --retry-delay 5 \
+               -o "$AAR_FILE" \
+               "$AAR_URL"
+
+          SIZE=$(stat -c%s "$AAR_FILE")
+          echo "AAR size: $SIZE bytes"
+
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::AAR بہت چھوٹی ہے — download مکمل نہیں ہوئی"
+            exit 1
+          fi
+
+          echo "FFmpeg-kit AAR تیار: $AAR_FILE"
+
+      # ── 4) JDK 17 ────────────────────────────────────────────
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -78,7 +105,7 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      # ── 4) Gradle Wrapper — نہ ہو تو خود بنائیں ────────────
+      # ── 5) Gradle Wrapper ────────────────────────────────────
       - name: Ensure Gradle Wrapper exists
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -88,7 +115,7 @@ jobs:
           fi
           chmod +x gradlew
 
-      # ── 5) APK Build ─────────────────────────────────────────
+      # ── 6) APK Build ─────────────────────────────────────────
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
         env:
@@ -99,21 +126,20 @@ jobs:
             --no-daemon \
             --warning-mode all
 
-      # ── 6) APK کا راستہ محفوظ کریں ──────────────────────────
+      # ── 7) APK کا راستہ محفوظ کریں ──────────────────────────
       - name: Locate APK file
         id: find_apk
         run: |
           APK=$(find "${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug" \
                 -name '*.apk' | head -n 1)
           if [ -z "$APK" ]; then
-            echo "::error::APK نہیں بنی — اوپر build log دیکھیں"
+            echo "::error::APK نہیں بنی"
             exit 1
           fi
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
-          echo "APK ملی: $APK"
           ls -lh "$APK"
 
-      # ── 7) Actions Artifacts میں اپلوڈ کریں ─────────────────
+      # ── 8) Artifact ──────────────────────────────────────────
       - name: Upload APK as artifact
         uses: actions/upload-artifact@v4
         with:
@@ -122,7 +148,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # ── 8) Release بنائیں (direct download link) ─────────────
+      # ── 9) Release ───────────────────────────────────────────
       - name: Publish APK as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -132,18 +158,17 @@ jobs:
             ## 📱 Silence Cutter Pro — Debug APK
 
             ### انسٹال کیسے کریں
-            1. APK ڈاؤنلوڈ کریں
-            2. فون میں **Unknown sources** آن کریں (Settings → Security)
-            3. APK فائل کھولیں اور انسٹال کریں
+            1. نیچے APK فائل ڈاؤنلوڈ کریں
+            2. فون میں **Unknown sources** آن کریں
+            3. APK کھولیں اور انسٹال کریں
 
             ### اس build میں
-            - ✅ FFmpeg-kit `6.0-2.LTS` — اصل پروفیشنل انجن
-            - ✅ `silenceremove` filter — خاموشی کا درست پتہ لگاتا ہے
-            - ✅ Dark UI — تین sliders سے مکمل control
-            - ✅ نتیجہ Music/SilenceCutterPro میں محفوظ ہوتا ہے
+            - ✅ FFmpeg-kit `6.0.LTS` — پروفیشنل آڈیو انجن
+            - ✅ `silenceremove` filter — خاموشی کا درست پتہ
+            - ✅ Dark UI — تین sliders سے control
+            - ✅ نتیجہ `Music/SilenceCutterPro` میں محفوظ
 
             ---
             Build: `${{ github.run_number }}` | Commit: `${{ github.sha }}`
           files: ${{ steps.find_apk.outputs.apk }}
           fail_on_unmatched_files: true
-        continue-on-error: false
